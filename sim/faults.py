@@ -97,4 +97,39 @@ got = 0
 for _ in range(4):
     x = pk(200); t = time.time(); b.process_outgoing(x); got += wait(lambda: x in oa.got, 60)
 check("shared: the other station gets a turn during a flood", got == 4, f"{got}/4 within 60 s each")
-print(open(f"{cfg}/air18700.log").read().splitlines()[-1], flush=True); a2.kill(); a.detach(); b.detach(); os._exit(0)
+check("shared: Xara answered VERSION and confirmed sending our frames", a.cmd_ok and a.tx_proven and b.cmd_ok and b.tx_proven)
+
+import threading
+class Fake:
+    """Accepts connections like a tunnel or a busy Xara would, and then answers VERSION only if told to, and nothing else."""
+    def __init__(s, port, version=False):
+        s.n, s.version = 0, version
+        s.l = socket.socket(); s.l.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.l.bind(("127.0.0.1", port)); s.l.listen(5)
+        threading.Thread(target=s.run, daemon=True).start()
+    def run(s):
+        while True:
+            c, _ = s.l.accept(); s.n += 1
+            threading.Thread(target=s.serve, args=(c,), daemon=True).start()
+    def serve(s, c):
+        try:
+            while True:
+                d = c.recv(4096)
+                if not d: return
+                if s.version and b"VERSION" in d: c.sendall(b"VERSION fake\r")
+        except OSError: pass
+P = 18750; fc, fk = Fake(P), Fake(P + 2)
+q, oq = make("shared", P, 0)
+check("silent command port: not trusted, tried again", wait(lambda: fc.n >= 2, 60) and not q.cmd_ok, f"{fc.n} connections in 60 s (it waits 30 s after a failure)")
+q.detach(); time.sleep(2)
+P = 18760; fc2, fk2 = Fake(P, version=True), Fake(P + 2)
+q, oq = make("shared", P, 0); q.ALIVE_LIMIT = 6
+check("command port that answers once and then goes quiet: tried again", wait(lambda: q.cmd_ok, 10) and wait(lambda: fc2.n >= 2, 50), f"{fc2.n} connections")
+q.detach(); time.sleep(2)
+P = 18770; fk3 = Fake(P + 2)      # the KISS port leads nowhere useful, the command port is a real Xara
+a.detach(); time.sleep(3)          # Xara takes one command-port client at a time: free station A's
+c = {"name": "mismatch", "radio": "fm", "callsign": "N5CALL", "port": "18700", "kiss_port": str(P + 2), "id_interval": "0"}
+o = Owner(); q = X(o, g["Interface"].get_config_obj(c)); RNS.Reticulum.get_instance()._add_interface(q)
+wait(lambda: q.online and q.cmd_ok, 15); q.process_outgoing(pk(100))
+check("KISS port that doesn't reach the commanded Xara: warned", wait(lambda: q.tx_warned, 60) and not q.tx_proven)
+q.detach()
+print(open(f"{cfg}/air18700.log").read().splitlines()[-1], flush=True); a2.kill(); b.detach(); os._exit(0)

@@ -2,7 +2,7 @@
 
 A [Reticulum](https://reticulum.network) interface for the Xara (VARA-compatible) HF and FM modem.
 
-**Beta, tested only in simulation.** It has not been on the air yet. Tested with RNS 1.6.1 and Xara 0.1.4a.
+**Beta.** Tested in simulation with RNS 1.6.1 and Xara 0.1.4a; first on-air tests between two stations on 40 m have begun.
 
 It has two ways of working, and every station on a channel must use the same one:
 
@@ -134,6 +134,12 @@ do not slow the data itself. Don't leave out `fixed_mtu`: with a low `bitrate` a
 - Only one program at a time can use Xara's command port (8300). Link mode needs it, so Pat or VarAC can't use that Xara
   while Reticulum is running. Shared mode can give it up with `use_command_port = no`, but then it guesses at timing and can
   transmit over other stations: Xara itself only checks for a clear channel on FM and on HF at 500 Hz.
+- An accepted connection doesn't prove Xara is there: an SSH tunnel accepts while Xara is down, and Xara accepts an 11th
+  KISS client only to close it. So the interface asks Xara's command port for its `VERSION` and logs the answer, and
+  drops and retries a command port that stays silent for 150 s (Xara sends `IAMALIVE` every 60 s). In shared mode the
+  first frame Xara reports sending proves the KISS port leads to the same Xara, and if Xara never reports sending one,
+  the log says so. With `use_command_port = no` none of this can be checked, and the log says that too.
+- Xara's KISS port takes up to 10 programs at once; its command and data ports take one each.
 - Shared mode sends a readable callsign frame before its first packet and then every 9 minutes while it is transmitting.
 - On HF, Xara sends a Morse callsign ID from both stations at once as a link closes. That overlap is normal.
 - A node that also has internet links should set `mode = boundary` on this interface, and probably a low `announce_cap`, or

@@ -1,4 +1,4 @@
-# XarticuliumInterface.py 0.1.0-beta.1 - Reticulum over the Xara (VARA-compatible) modem.
+# XarticuliumInterface.py 0.1.0-beta.2 - Reticulum over the Xara (VARA-compatible) modem.
 #
 # Put this file in ~/.reticulum/interfaces/ and add ONE of these to the config.
 #
@@ -136,6 +136,10 @@ class XarticuliumInterface(Interface):
     LINK_GAP      = 12        # an idle link between two other stations is silent for up to 10 s at a time
     HELLO_TIMEOUT = {"fm": 45, "hf": 120}
     PATIENCE      = {"fm": 6, "hf": 15}     # quiet seconds before hanging up when another peer waits
+    # An accepted connection proves nothing (an SSH tunnel accepts while Xara is down, and Xara accepts an 11th KISS
+    # client only to close it). Xara answers VERSION at once and sends IAMALIVE every 60 s on its command port.
+    VERSION_WAIT  = 10
+    ALIVE_LIMIT   = 150
 
     def __init__(self, owner, configuration):
         super().__init__()
@@ -188,6 +192,10 @@ class XarticuliumInterface(Interface):
         self.heard_at  = 0.0          # when other stations' traffic last went quiet
         self.quiet_at  = 0.0          # when the channel last went quiet
         self.last_id   = 0.0
+        self.cmd_heard = 0.0          # when Xara last said anything on the command port
+        self.cmd_ok    = False        # Xara answered VERSION on this connection
+        self.tx_proven = False        # Xara reported sending one of our frames since we connected
+        self.tx_warned = False
         self.sent_last = False
         # link state
         self.linked    = False
@@ -235,13 +243,30 @@ class XarticuliumInterface(Interface):
         if s: s.sendall((line + "\r").encode("ascii"))
 
     def read_lines(self, s, handler):
-        buf = b""
+        # Reads Xara's command port until it closes or goes quiet. Every line counts as a sign of life.
+        buf, asked = b"", time.time()
+        self.cmd_heard, self.cmd_ok = asked, False
+        s.settimeout(1)
+        self.say("VERSION")
         while not self.detached:
-            d = s.recv(4096)
-            if not d: return
-            buf += d
-            *lines, buf = buf.split(b"\r")
-            for l in lines: handler(l.decode("ascii", "replace").strip())
+            try: d = s.recv(4096)
+            except socket.timeout: d = None
+            now = time.time()
+            if d == b"": return
+            if d:
+                buf += d
+                *lines, buf = buf.split(b"\r")
+                for l in lines:
+                    l = l.decode("ascii", "replace").strip()
+                    self.cmd_heard = now
+                    if not self.cmd_ok and l.startswith("VERSION"):
+                        self.cmd_ok = True
+                        RNS.log(f"{self} Xara answered on its command port: {l[8:] or 'no version given'}", RNS.LOG_NOTICE)
+                    handler(l)
+            if not self.cmd_ok and now - asked > self.VERSION_WAIT:
+                raise ConnectionError(f"Xara's command port accepted the connection but didn't answer VERSION in {self.VERSION_WAIT} s")
+            if now - self.cmd_heard > self.ALIVE_LIMIT:
+                raise ConnectionError(f"Xara's command port has been silent for {self.ALIVE_LIMIT} s (it sends IAMALIVE every 60 s)")
 
     def on_status(self, l):
         with self.cv:
@@ -268,7 +293,6 @@ class XarticuliumInterface(Interface):
                 s = socket.create_connection((self.host, self.port), timeout=5)
                 s.settimeout(None)
                 self.cmd_sock, warned = s, False
-                RNS.log(f"{self} is pacing from Xara's command port", RNS.LOG_VERBOSE)
                 self.read_lines(s, self.on_status)
             except Exception as e:
                 if not warned: RNS.log(f"{self} can't use Xara's command port ({e}), pacing by estimated airtime", RNS.LOG_WARNING)
@@ -306,7 +330,11 @@ class XarticuliumInterface(Interface):
                 s.settimeout(None)
                 s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 self.kiss_sock, self.online, warned = s, True, False
-                RNS.log(f"{self} connected to Xara", RNS.LOG_NOTICE)
+                self.tx_proven = self.tx_warned = False
+                if not self.use_cmd:
+                    RNS.log(f"{self} opened Xara's KISS port. Without the command port nothing can confirm that Xara is behind it", RNS.LOG_NOTICE)
+                else:
+                    RNS.log(f"{self} opened Xara's KISS port", RNS.LOG_VERBOSE)
                 buf = b""
                 while not self.detached:
                     d = s.recv(4096)
@@ -354,11 +382,19 @@ class XarticuliumInterface(Interface):
             limit = time.time() + est * 1.5 + 15
             with self.cv:
                 while time.time() < limit and self.cmd_sock and not self.detached and self.online:
-                    if self.tx_begun > begun and self.tx_ended > ended: return True
+                    if self.tx_begun > begun and self.tx_ended > ended:
+                        if not self.tx_proven: RNS.log(f"{self} Xara has sent a frame from this KISS connection: both ports reach the same Xara", RNS.LOG_NOTICE)
+                        self.tx_proven = True
+                        return True
                     if self.busy and self.tx_begun == begun: limit = time.time() + est * 1.5 + 15
                     self.cv.wait(1)
             if self.cmd_sock:
-                RNS.log(f"{self} saw no end of transmission from Xara", RNS.LOG_DEBUG)
+                with self.cv: started = self.tx_begun > begun
+                if started: RNS.log(f"{self} saw no end of transmission from Xara", RNS.LOG_DEBUG)
+                elif not self.tx_proven and not self.tx_warned:
+                    self.tx_warned = True
+                    RNS.log(f"{self} Xara never reported sending our frame. The KISS port ({self.kiss_port}) may not lead to the "
+                            f"same Xara as the command port ({self.port}), or Xara isn't passing KISS frames to the radio", RNS.LOG_WARNING)
                 return True
         # No status available: wait out the airtime, and leave a gap for replies
         self.pause(est + 1.0)
@@ -497,7 +533,7 @@ class XarticuliumInterface(Interface):
                 self.say("LISTEN ON")
                 self.online, warned = True, False
                 for p in self.peers: p.online = True
-                RNS.log(f"{self} connected to Xara", RNS.LOG_NOTICE)
+                RNS.log(f"{self} opened Xara's command and data ports", RNS.LOG_VERBOSE)
                 self.read_lines(cmd, self.on_link_status)
                 raise ConnectionError("Xara closed the connection")
             except Exception as e:
