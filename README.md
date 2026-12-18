@@ -140,6 +140,10 @@ do not slow the data itself. Don't leave out `fixed_mtu`: with a low `bitrate` a
   first frame Xara reports sending proves the KISS port leads to the same Xara, and if Xara never reports sending one,
   the log says so. With `use_command_port = no` none of this can be checked, and the log says that too.
 - Xara's KISS port takes up to 10 programs at once; its command and data ports take one each.
+- **HF shared: start Xara with `--ptt-max-s 60`.** Xara releases PTT after 30 s by default, and an announce of
+  about 255 bytes or more needs 7 level-4 fragments, about 32 s. The last fragment is cut off and nobody can decode the
+  frame, though the other station's Xara still shows SN lines for the fragments it did get. With `--ptt-max-s 60`, set
+  `ptt_limit = 60` in the interface too; it logs a warning when a frame needs longer than `ptt_limit` (default 30).
 - Shared mode sends a readable callsign frame before its first packet and then every 9 minutes while it is transmitting.
 - On HF, Xara sends a Morse callsign ID from both stations at once as a link closes. That overlap is normal.
 - A node that also has internet links should set `mode = boundary` on this interface, and probably a low `announce_cap`, or

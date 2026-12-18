@@ -35,6 +35,7 @@
 #     bandwidth = 2300           # link, HF only: 500, 2300 or 2750. Unset = Xara's own setting
 #     link_mtu = 4096            # link: largest packet, default 4096 on FM and 2048 on HF
 #     max_age = 300              # drop packets that waited longer than this many seconds
+#     ptt_limit = 30             # shared: Xara's --ptt-max-s (its default 30). Warns about frames that need longer
 #     bitrate = ...              # only used by Reticulum for timeouts and announce limits
 
 import math
@@ -161,6 +162,8 @@ class XarticuliumInterface(Interface):
         self.host         = get("host", "127.0.0.1")
         self.port         = int(get("port", 8300))
         self.kiss_port    = int(get("kiss_port", 8100))
+        self.ptt_limit    = float(get("ptt_limit", 30))
+        self.long_warned  = False
         self.use_cmd      = c.as_bool("use_command_port") if "use_command_port" in c else True
         self.id_interval  = float(get("id_interval", 540))
         self.idle_timeout = float(get("idle_timeout", 30))
@@ -378,6 +381,11 @@ class XarticuliumInterface(Interface):
         frame = self.kiss_frame(kind, data)
         self.kiss_sock.sendall(frame)
         est = self.airtime(len(data))
+        if est > self.ptt_limit and not self.long_warned:
+            self.long_warned = True
+            RNS.log(f"{self} sent a {len(data)}-byte frame that needs about {est:.0f} s on the air, longer than Xara's PTT limit "
+                    f"({self.ptt_limit:.0f} s): Xara will cut it off and nobody can decode it. Start Xara with --ptt-max-s 60 and "
+                    f"set ptt_limit = 60 here", RNS.LOG_WARNING)
         if self.cmd_sock:
             limit = time.time() + est * 1.5 + 15
             with self.cv:
